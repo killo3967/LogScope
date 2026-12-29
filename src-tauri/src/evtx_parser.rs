@@ -62,6 +62,7 @@ pub struct EvtxParser {
     process: Regex,
     thread: Regex,
     message: Regex,
+    data: Regex,
 }
 
 impl EvtxParser {
@@ -96,6 +97,7 @@ impl EvtxParser {
             process: regex(r#"<Execution\b[^>]*\bProcessID=['"]([^'"]*)['"]"#),
             thread: regex(r#"<Execution\b[^>]*\bThreadID=['"]([^'"]*)['"]"#),
             message: regex(r"(?s)<Message>(.*?)</Message>"),
+            data: regex(r"<Data(?: Name='([^']*)')?>([^<]*)</Data>"),
         })
     }
 }
@@ -153,8 +155,38 @@ impl LogParser for EvtxParser {
         if let Some(valor) = capturar(&self.thread, trimmed) {
             push_field(&mut parsed, "Thread", valor);
         }
-        if let Some(valor) = capturar(&self.message, trimmed) {
-            set_message(&mut parsed, desescapar_xml(valor));
+        let mensaje = capturar(&self.message, trimmed).map(desescapar_xml);
+        let tiene_mensaje = mensaje
+            .as_deref()
+            .map(|m| !m.trim().is_empty())
+            .unwrap_or(false);
+        if tiene_mensaje {
+            set_message(&mut parsed, mensaje.unwrap_or_default());
+        } else {
+            // Sin plantilla de mensaje (`EvtFormatMessage` vacío), el
+            // contenido útil está en `<EventData><Data ...>`.
+            let mut partes = Vec::new();
+            for caps in self.data.captures_iter(trimmed) {
+                let valor = caps
+                    .get(2)
+                    .map(|m| desescapar_xml(m.as_str()))
+                    .unwrap_or_default();
+                let nombre = caps
+                    .get(1)
+                    .map(|m| m.as_str())
+                    .filter(|n| !n.is_empty());
+                match nombre {
+                    Some(nombre) => {
+                        partes.push(format!("{}={}", desescapar_xml(nombre), valor));
+                    }
+                    None => partes.push(valor),
+                }
+            }
+            if !partes.is_empty() {
+                set_message(&mut parsed, partes.join("; "));
+            } else if let Some(mensaje) = mensaje {
+                set_message(&mut parsed, mensaje);
+            }
         }
 
         parsed
@@ -293,6 +325,45 @@ mod tests {
             campo(&parsed, "Message"),
             Some("primera\r\nsegunda")
         );
+    }
+
+    #[test]
+    fn mensaje_vacio_se_rellena_desde_eventdata() {
+        let line = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-PowerShell'/><EventID>4104</EventID><Level>3</Level><TimeCreated SystemTime='2026-12-29T12:13:39.7800161Z'/><Channel>Microsoft-Windows-PowerShell/Operational</Channel></System><EventData><Data Name='MessageNumber'>3</Data><Data Name='MessageTotal'>3</Data><Data Name='ScriptBlockText'>if &lt;x&gt; {&#10;Write-Output &quot;hola&quot; }</Data><Data Name='ScriptBlockId'>abc-123</Data><Data>sin_nombre &amp; algo</Data></EventData><Message></Message></Event>";
+        let parsed = EvtxParser::new().parse(line);
+        assert_eq!(parsed.level, Level::Warn);
+        assert_eq!(
+            campo(&parsed, "Message"),
+            Some("MessageNumber=3; MessageTotal=3; ScriptBlockText=if <x> {\nWrite-Output \"hola\" }; ScriptBlockId=abc-123; sin_nombre & algo")
+        );
+    }
+
+    #[test]
+    fn mensaje_formateado_no_se_pisa_con_eventdata() {
+        let line = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>4104</EventID><Level>4</Level><TimeCreated SystemTime='2026-12-29T12:13:39.7800161Z'/></System><EventData><Data Name='param1'>otro valor</Data></EventData><Message>Mensaje real</Message></Event>";
+        let parsed = EvtxParser::new().parse(line);
+        assert_eq!(campo(&parsed, "Message"), Some("Mensaje real"));
+    }
+
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn abre_powershellcore_operational() {
+        let ruta = r"C:\Windows\System32\winevt\Logs\PowerShellCore%4Operational.evtx";
+        let eventos = match crate::evtx::read_events(ruta) {
+            Ok(eventos) => eventos,
+            Err(error) => panic!("no se pudo leer {ruta}: {error}"),
+        };
+        assert!(!eventos.is_empty(), "PowerShellCore/Operational no debería estar vacío");
+        let parser = EvtxParser::new();
+        for (i, evento) in eventos.iter().take(3).enumerate() {
+            let parsed = parser.parse(evento);
+            let mensaje = campo(&parsed, "Message").unwrap_or("");
+            let primeros: String = mensaje.chars().take(80).collect();
+            println!("evento {i}: level={:?} message={}", parsed.level, primeros);
+            assert_eq!(parsed.level, Level::Warn, "evento {i}");
+            assert!(!mensaje.is_empty(), "evento {i} sin Message");
+        }
     }
 
     #[test]
