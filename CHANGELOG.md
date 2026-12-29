@@ -18,6 +18,17 @@ Mientras la versión mayor sea `0`, la parte menor puede romper compatibilidad:
 
 ### Añadido
 
+- **Trazas ETW (`.etl`)**: LogScope abre los ficheros `.etl` por la API ETW
+  (`OpenTrace`/`ProcessTrace` de `advapi32.dll`) en lugar de tratarlos como
+  texto, y decodifica los eventos con TDH (`tdh.dll`), sin dependencias nuevas
+  (FFI crudo). El parser `etl` extrae instante, nivel y las columnas `Time`,
+  `Level`, `Provider`, `EventId`, `Task`, `Opcode`, `Keyword`, `Process`,
+  `Thread` y `Message`, con el nivel traducido por nombre (Critical → Fatal,
+  Error → Error, Warning → Warn, Information → Info, Verbose → Trace). Los
+  eventos WPP, la mayoría en las trazas de WMI, necesitan un manifiesto o TMF:
+  sin él el mensaje y las propiedades salen como payload crudo, igual que en
+  `tracerpt` sin TMF. El tail en vivo funciona por sondeo, releyendo el fichero
+  y añadiendo los eventos con marca de tiempo posterior a la última vista.
 - **Ficheros de eventos de Windows (`.evtx`)**: LogScope abre los registros de
   `C:\Windows\System32\winevt\Logs\` por la API de eventos de Windows
   (`wevtapi.dll`) en lugar de con `File::open`, que sobre esos ficheros vivos

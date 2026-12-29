@@ -61,9 +61,15 @@ formats, verified:
 | No instants (text, YAML) | `---` / `events:` | `auto` (one line per entry) |
 | UTF-16LE with BOM (eMule, .NET) | `24/10/2026 10:55:36: Stopping Kademlia` | `auto` |
 | Windows Event Log | `System.evtx (binary, read via the Windows Event Log API)` | `evtx` |
+| Windows ETW trace | `NetCore.etl (binary, read via the ETW API)` | `etl` |
 
 `.evtx` files are not read as text: they are opened through the Windows Event Log
 API. Live tail works on them too, and `Security.evtx` needs administrator rights.
+
+`.etl` files are not read as text either: they are opened through the ETW API
+(`OpenTrace`/`ProcessTrace`) and decoded with TDH. WPP events require a
+manifest, so without one their message and properties show the raw payload, the
+same as `tracerpt` without a TMF. Live tail works on them by polling.
 
 If detection misses, the parser can be forced from the bar:
 
@@ -81,6 +87,7 @@ If detection misses, the parser can be forced from the bar:
 | `dsv` | Works out which column holds the time, level, logger, thread and message from its content | `CsvColumnizer` |
 | `pattern` | Regex with named groups; `ts` and `level` are reserved | `RegexColumnizer` |
 | `evtx` | Windows Event Log (`.evtx`), read via the Windows Event Log API | — |
+| `etl` | Windows ETW trace (`.etl`), read via `OpenTrace`/`ProcessTrace` and decoded with TDH | — |
 
 And if what fails is the split into columns, the **Columns…** button lets you
 reassign each record line to its column (`time`, `level`, `thread`, `tag`,

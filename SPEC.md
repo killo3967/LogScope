@@ -44,7 +44,8 @@ UI (React)                    Núcleo (Rust)
 LogGrid  ──read_page──────▶  EntryTable   (arena + índices)
 Toolbar  ──open_files─────▶  Parser       (auto | basic | logfmt | json | clf |
                                              squarebracket | log4jxml | glassfish |
-                                             websphere | dsv | pattern | evtx)
+                                             websphere | dsv | pattern | evtx |
+                                             etl)
 Status   ◀─log://appended──  Tailer       (polling + rotación)
                               encoding     (BOM → ceros → frecuencias)
 ```
@@ -76,7 +77,7 @@ reordenar nada.
 
 ### Parseo
 
-Trait `LogParser` con detección automática al abrir y doce implementaciones:
+Trait `LogParser` con detección automática al abrir y trece implementaciones:
 
 | Parser | Uso | Extrae |
 |---|---|---|
@@ -92,6 +93,7 @@ Trait `LogParser` con detección automática al abrir y doce implementaciones:
 | `dsv` | CSV/TSV/pipe/`;` | columnas deducidas por contenido, no por cabecera |
 | `pattern` | Regex con grupos con nombre | `ts`, `level` y un campo por grupo |
 | `evtx` | Eventos de Windows (`.evtx`) leídos por `wevtapi` | instante, nivel y `Id`, `Provider`, `Channel`, `Task`, `Opcode`, `Keywords`, `Computer`, `User`, `Process`, `Thread`, `Message` |
+| `etl` | Trazas ETW (`.etl`) leídas por `OpenTrace`/`ProcessTrace` y decodificadas con TDH | instante, nivel y `Provider`, `EventId`, `Task`, `Opcode`, `Keyword`, `Process`, `Thread`, `Message` |
 
 Los ficheros `.evtx` no se leen como texto: se abren por la API de eventos de
 Windows (`wevtapi.dll`: `EvtQuery`, `EvtNext`, `EvtRender` y
@@ -104,6 +106,19 @@ Abrir `Security.evtx` sin permisos de administrador devuelve un error legible de
 catálogo, no un `io` genérico. El tail en vivo de estos ficheros no sondea el
 fichero: usa `EvtSubscribe` sobre el canal y emite `log://appended` como el tail
 de texto.
+
+Los ficheros `.etl` tampoco se leen como texto: se abren por la API ETW
+(`advapi32.dll`: `OpenTrace`/`ProcessTrace` con callback de `EVENT_RECORD`) y se
+decodifican con TDH (`tdh.dll`: `TdhGetEventInformation`, `TdhGetPropertySize`,
+`TdhFormatProperty` y, donde haga falta, `TdhLoadManifest`/`TdhGetWppProperty`),
+todo con FFI crudo y sin dependencias nuevas. Sus columnas son `Time`, `Level`
+(por nombre: Critical → Fatal, Error → Error, Warning → Warn, Information →
+Info, Verbose → Trace), `Provider`, `EventId`, `Task`, `Opcode`, `Keyword`,
+`Process`, `Thread` y `Message`. Los eventos WPP —la mayoría en las trazas de
+WMI— necesitan un manifiesto/TMF para decodificarse; sin él el mensaje y las
+propiedades salen como payload crudo, igual que `tracerpt` sin TMF. El tail en
+vivo de estos ficheros es por **sondeo**: se relee el `.etl` y se añaden los
+eventos con marca de tiempo posterior a la última vista.
 
 El conjunto se comprobó contra logs reales de esta máquina (log4net/NLog, CBS de
 Windows, LM Studio, opencode, vcpkg, calibre-mcp y trazas multilínea de Python) y

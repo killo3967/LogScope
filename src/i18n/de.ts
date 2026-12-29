@@ -288,4 +288,6 @@ export const DE: Record<ClaveTexto, string> = {
     "du hast keine Berechtigung, dieses Ereignisprotokoll zu lesen; z. B. erfordert Security den Start als Administrator",
   "error.evtx_open_failed":
     "Ereignisprotokoll konnte nicht geöffnet werden: {message}",
+  "error.etl_open_failed":
+    "Ablaufverfolgungsdatei konnte nicht geöffnet werden: {message}",
 };

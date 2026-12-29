@@ -287,6 +287,7 @@ export const ES = {
   "error.evtx_access_denied":
     "no tienes permisos para leer este registro de eventos; por ejemplo, Security requiere ejecutar como administrador",
   "error.evtx_open_failed": "no se pudo abrir el registro de eventos: {message}",
+  "error.etl_open_failed": "no se pudo abrir el fichero de traza: {message}",
 } as const;
 
 export type ClaveTexto = keyof typeof ES;

@@ -286,4 +286,5 @@ export const EN: Record<ClaveTexto, string> = {
   "error.evtx_access_denied":
     "you do not have permission to read this event log; for example, Security requires running as administrator",
   "error.evtx_open_failed": "could not open the event log: {message}",
+  "error.etl_open_failed": "could not open the trace file: {message}",
 };

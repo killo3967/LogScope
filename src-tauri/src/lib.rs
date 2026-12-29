@@ -1,5 +1,7 @@
 pub mod columnizers;
 pub mod encoding;
+pub mod etl;
+pub mod etl_parser;
 pub mod evtx;
 pub mod evtx_parser;
 pub mod filtro;
@@ -315,14 +317,30 @@ fn load_evtx_source(path: &Path, options: &OpenOptions) -> Result<EntryTable, St
     Ok(table)
 }
 
+/// Carga un `.etl` por la API de trazas de ETW (`OpenTrace`/`ProcessTrace`).
+fn load_etl_source(path: &Path, options: &OpenOptions) -> Result<EntryTable, String> {
+    let lineas = crate::etl::read_events(&path.to_string_lossy())?;
+    let mut table = EntryTable::with_encoding(
+        crate::etl_parser::EtlParser::new(),
+        crate::encoding::Encoding::Utf8,
+    );
+    table.set_zona(options.zona_horaria);
+    if !lineas.is_empty() {
+        let mut texto = lineas.join("\n");
+        texto.push('\n');
+        table.ingest_bytes(texto.as_bytes());
+    }
+    Ok(table)
+}
+
 /// Carga un fichero por bloques: la cabecera primero, para deducir el parser.
 fn load_source(path: &PathBuf, options: &OpenOptions) -> Result<EntryTable, String> {
-    let es_evtx = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("evtx"));
-    if es_evtx {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("evtx")) {
         return load_evtx_source(path, options);
+    }
+    if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("etl")) {
+        return load_etl_source(path, options);
     }
 
     let mut file = std::fs::File::open(path)
@@ -934,6 +952,41 @@ mod tests {
             ejemplo
         );
         assert!(ejemplo.is_some(), "alguna fila debe traer Message no vacío");
+    }
+
+    /// Lee un `.etl` real del sistema: decodifica eventos ETW con TDH y tarda
+    /// varios segundos, así que queda fuera de la suite normal.
+    #[test]
+    #[ignore]
+    fn abre_un_etl_real_del_sistema() {
+        let ruta = PathBuf::from(r"C:\Windows\System32\LogFiles\WMI\NetCore.etl");
+        let set = load_sources(&[ruta], &opciones())
+            .expect("NetCore.etl debe abrirse vía OpenTrace/ProcessTrace");
+
+        let tabla = &set.sources[0].table;
+        assert_eq!(tabla.parser_name(), "etl");
+        assert!(tabla.len() > 0, "NetCore.etl no debería estar vacío");
+
+        let first = set.row(0);
+        assert!(first.ts_ms.is_some(), "la primera fila debe tener instante");
+        assert_ne!(
+            first.level,
+            crate::model::Level::Unknown,
+            "la primera fila debe tener nivel conocido"
+        );
+        let ejemplo = first
+            .fields
+            .iter()
+            .find(|field| field.name == "Message")
+            .map(|field| field.value.clone())
+            .unwrap_or_default();
+        println!(
+            "parser={} eventos={} ejemplo={:?}",
+            tabla.parser_name(),
+            tabla.len(),
+            ejemplo
+        );
+        assert!(!ejemplo.is_empty(), "la primera fila debe traer Message no vacío");
     }
 
     #[test]

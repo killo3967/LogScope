@@ -284,4 +284,5 @@ export const IT: Record<ClaveTexto, string> = {
   "error.evtx_access_denied":
     "non hai i permessi per leggere questo registro eventi; ad esempio, Security richiede di essere eseguito come amministratore",
   "error.evtx_open_failed": "impossibile aprire il registro eventi: {message}",
+  "error.etl_open_failed": "impossibile aprire il file di traccia: {message}",
 };

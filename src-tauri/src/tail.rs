@@ -10,10 +10,13 @@ use tauri::{AppHandle, Emitter};
 
 use crate::evtx;
 use crate::index::EntryTable;
+use crate::parser::NO_TS;
 use crate::Session;
 
 const POLL: Duration = Duration::from_millis(250);
 const CHUNK: usize = 64 * 1024;
+/// Releer un `.etl` grande es caro: como mucho una relectura por segundo.
+const INTERVALO_ETL: Duration = Duration::from_secs(1);
 
 /// ¿La ruta es un registro de eventos de Windows (`.evtx`)? La extensión se
 /// compara sin distinguir mayúsculas.
@@ -21,6 +24,15 @@ pub fn es_evtx(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("evtx"))
+        .unwrap_or(false)
+}
+
+/// ¿La ruta es una traza ETW (`.etl`)? La extensión se compara sin distinguir
+/// mayúsculas.
+pub fn es_etl(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("etl"))
         .unwrap_or(false)
 }
 
@@ -129,6 +141,80 @@ impl Seguimiento {
     }
 }
 
+/// Máximo `ts_ms` (epoch ms) de las entradas ya cargadas en una tabla. Si no
+/// hay ninguna con instante devuelve 0, para que la primera lectura del tail
+/// devuelva todo lo que aparezca.
+fn ultimo_ts(table: &EntryTable) -> i64 {
+    (0..table.len())
+        .map(|index| table.ts_at(index))
+        .filter(|&ts| ts != NO_TS)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Máximo `time` de las líneas JSON leídas de un `.etl`, sin bajar del valor
+/// ya conocido.
+fn max_time_de_lineas(lineas: &[String], actual: i64) -> i64 {
+    lineas
+        .iter()
+        .filter_map(|linea| serde_json::from_str::<serde_json::Value>(linea).ok())
+        .filter_map(|valor| valor.get("time").and_then(serde_json::Value::as_i64))
+        .fold(actual, i64::max)
+}
+
+/// Metadatos que delatan que un `.etl` ha cambiado: fecha de modificación y
+/// tamaño. Un `.etl` circular puede mantener el tamaño y cambiar la fecha; uno
+/// que crece cambia el tamaño.
+#[derive(PartialEq, Eq)]
+struct MetaEtl {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+/// Estado del tail por sondeo de una fuente `.etl`.
+struct SondeoEtl {
+    path: PathBuf,
+    last_seen_ms: i64,
+    /// Última lectura conocida. `None` al arrancar para no perder eventos
+    /// aparecidos entre la carga inicial y el inicio del tail.
+    meta: Option<MetaEtl>,
+    ultima_lectura: Option<std::time::Instant>,
+}
+
+impl SondeoEtl {
+    fn nuevo(path: PathBuf, last_seen_ms: i64) -> SondeoEtl {
+        SondeoEtl {
+            path,
+            last_seen_ms,
+            meta: None,
+            ultima_lectura: None,
+        }
+    }
+
+    fn meta_actual(&self) -> Option<MetaEtl> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        Some(MetaEtl {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+
+    /// Devuelve los metadatos actuales si toca releer: cambiaron respecto a la
+    /// última lectura y ha pasado el intervalo mínimo entre relecturas.
+    fn toca_releer(&self) -> Option<MetaEtl> {
+        let actual = self.meta_actual()?;
+        if self.meta.as_ref() == Some(&actual) {
+            return None;
+        }
+        if let Some(ultima) = self.ultima_lectura {
+            if ultima.elapsed() < INTERVALO_ETL {
+                return None;
+            }
+        }
+        Some(actual)
+    }
+}
+
 /// Sigue en un hilo propio **todas** las fuentes de la sesión: sondeo del
 /// tamaño de cada fichero, detección de truncado y de rotación por fuente e
 /// ingesta incremental.
@@ -136,6 +222,10 @@ impl Seguimiento {
 /// Las fuentes `.evtx` no se leen por bytes: se abre una suscripción en vivo
 /// (`EvtSubscribe`, push) a su canal y se drena el `mpsc` en cada vuelta. No
 /// tienen rotación ni truncado: el canal lo gestiona el sistema.
+///
+/// Las fuentes `.etl` no tienen push: se releen por sondeo cuando cambian sus
+/// metadatos y se añaden solo los eventos con `time` posterior al último visto.
+/// Tampoco tienen rotación ni truncado.
 ///
 /// Con **una sola fuente** se comporta como siempre: `sync_single_source`, que
 /// empuja índices al final porque el orden de lectura ya es el de instante.
@@ -154,6 +244,7 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
         let mut seguimientos: Vec<(usize, Seguimiento)> = Vec::with_capacity(session.paths.len());
         let mut suscripciones: Vec<(usize, evtx::LiveSubscription, mpsc::Receiver<String>)> =
             Vec::new();
+        let mut sondeos: Vec<(usize, SondeoEtl)> = Vec::new();
 
         for (index, path) in session.paths.iter().enumerate() {
             if es_evtx(path) {
@@ -172,6 +263,21 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
                         return;
                     }
                 }
+                continue;
+            }
+
+            if es_etl(path) {
+                let last_seen_ms = {
+                    let set = match session.set.lock() {
+                        Ok(set) => set,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    set.sources
+                        .get(index)
+                        .map(|source| ultimo_ts(&source.table))
+                        .unwrap_or(0)
+                };
+                sondeos.push((index, SondeoEtl::nuevo(path.clone(), last_seen_ms)));
                 continue;
             }
 
@@ -195,7 +301,7 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
             }
         }
 
-        if seguimientos.is_empty() && suscripciones.is_empty() {
+        if seguimientos.is_empty() && suscripciones.is_empty() && sondeos.is_empty() {
             session.tail_running.store(false, Ordering::SeqCst);
             return;
         }
@@ -244,6 +350,40 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
                     if let Some(source) = set.sources.get_mut(*index) {
                         appended += drenar_evtx(rx, &mut source.table);
                     }
+                }
+            }
+
+            for (index, sondeo) in sondeos.iter_mut() {
+                let index = *index;
+                let Some(actual) = sondeo.toca_releer() else {
+                    continue;
+                };
+                sondeo.ultima_lectura = Some(std::time::Instant::now());
+                let lineas = match crate::etl::read_events_since(
+                    &sondeo.path.to_string_lossy(),
+                    sondeo.last_seen_ms,
+                ) {
+                    Ok(lineas) => lineas,
+                    Err(_) => continue,
+                };
+                // Los metadatos se actualizan aunque no haya eventos nuevos:
+                // así no se relee el fichero hasta que vuelva a cambiar.
+                sondeo.meta = Some(actual);
+                if lineas.is_empty() {
+                    continue;
+                }
+                sondeo.last_seen_ms = max_time_de_lineas(&lineas, sondeo.last_seen_ms);
+                let mut texto = lineas.join("\n");
+                texto.push('\n');
+                let bytes = texto.into_bytes();
+                let tamano = bytes.len() as u64;
+                let mut set = match session.set.lock() {
+                    Ok(set) => set,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if let Some(source) = set.sources.get_mut(index) {
+                    source.table.ingest_bytes(&bytes);
+                    appended += tamano;
                 }
             }
 
@@ -393,6 +533,34 @@ mod tests {
         assert!(!es_evtx(Path::new("app.log")));
         assert!(!es_evtx(Path::new("evtx")));
         assert!(!es_evtx(Path::new("evtx.log")));
+    }
+
+    #[test]
+    fn es_etl_reconoce_la_extension_sin_distinguir_mayusculas() {
+        use std::path::Path;
+
+        assert!(es_etl(Path::new(
+            r"C:\Windows\System32\LogFiles\WMI\NetCore.etl"
+        )));
+        assert!(es_etl(Path::new("TRACE.ETL")));
+        assert!(es_etl(Path::new("copia.Etl")));
+        assert!(!es_etl(Path::new("app.log")));
+        assert!(!es_etl(Path::new("etl")));
+        assert!(!es_etl(Path::new("etl.log")));
+    }
+
+    #[test]
+    fn max_time_de_lineas_elige_el_mayor() {
+        let lineas = vec![
+            r#"{"time":100,"provider":"a"}"#.to_string(),
+            r#"{"time":300,"provider":"b"}"#.to_string(),
+            "no es json".to_string(),
+            r#"{"sin":"time"}"#.to_string(),
+            r#"{"time":200}"#.to_string(),
+        ];
+        assert_eq!(max_time_de_lineas(&lineas, 50), 300);
+        assert_eq!(max_time_de_lineas(&lineas, 400), 400);
+        assert_eq!(max_time_de_lineas(&[], 123), 123);
     }
 
     #[test]

@@ -291,4 +291,6 @@ export const FR: Record<ClaveTexto, string> = {
     "vous n'avez pas les droits pour lire ce journal d'événements ; par exemple, Security nécessite de s'exécuter en tant qu'administrateur",
   "error.evtx_open_failed":
     "impossible d'ouvrir le journal d'événements : {message}",
+  "error.etl_open_failed":
+    "impossible d'ouvrir le fichier de trace : {message}",
 };

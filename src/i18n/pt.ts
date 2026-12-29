@@ -292,4 +292,6 @@ export const PT: Record<ClaveTexto, string> = {
     "não tens permissões para ler este registo de eventos; por exemplo, Security requer executar como administrador",
   "error.evtx_open_failed":
     "não foi possível abrir o registo de eventos: {message}",
+  "error.etl_open_failed":
+    "não foi possível abrir o ficheiro de rastreio: {message}",
 };
