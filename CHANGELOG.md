@@ -7,7 +7,7 @@ y el proyecto se adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 Mientras la versión mayor sea `0`, la parte menor puede romper compatibilidad:
 `0.x.0` es una tanda de funcionalidad, `0.x.y` una corrección compatible.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-29
 
 ### Corregido
 
@@ -184,7 +184,8 @@ navegar por ellos y combinarlos.
 - El empaquetado NSIS está pendiente: `bundle.active` sigue en `false` y el
   binario se distribuye como ejecutable suelto.
 
-[Unreleased]: https://github.com/killo3967/LogScope/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/killo3967/LogScope/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/killo3967/LogScope/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/killo3967/LogScope/releases/tag/v0.2.1
 [0.2.0]: https://github.com/killo3967/LogScope/releases/tag/v0.2.0
 [0.1.0]: https://github.com/killo3967/LogScope/releases/tag/v0.1.0

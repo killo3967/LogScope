@@ -16,6 +16,9 @@ lets you follow a live log while it is being written.
   groups records that span several lines.
 - **Reads the file's real encoding.** UTF-8, UTF-16, UTF-32, the Windows and
   console code pages, and it works it out when there are no clues.
+- **Opens Windows Event Logs and ETW traces.** `.evtx` and `.etl` files are
+  opened through their own APIs instead of read as text, with their full set of
+  columns and live tail.
 - **Filters by level and by text**, with the levels one click away.
 - **Respects the written time**: the date and time columns show the digits in
   the file, and if the log comes from another time zone that is noted in
@@ -181,7 +184,8 @@ own with every new line; if you scroll up, autoscroll unticks itself so it does
 not fight with you, and a scroll from the tail itself does not switch it off.
 
 On `.evtx` files the tail subscribes to the Windows Event Log API instead of
-reading the file.
+reading the file. On `.etl` traces it works by polling: the file is read again
+and the events newer than the last one seen are appended.
 
 ## Settings
 
