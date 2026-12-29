@@ -18,6 +18,12 @@ Mientras la versión mayor sea `0`, la parte menor puede romper compatibilidad:
 
 ### Añadido
 
+- **Detección automática de ficheros delimitados**: al abrir con el parser
+  `auto`, si las líneas no empiezan por un instante se reconoce un fichero CSV,
+  TSV, pipe o separado por `;` y se abre con el parser `dsv` en vez de como
+  texto plano. Cuando la fecha y la hora van en columnas contiguas se fusionan
+  en un único instante con la fecha del fichero (nunca la de hoy), y la columna
+  de fecha no se muestra como campo.
 - **Columna Delta Time**: desde el menú contextual de la cabecera `Time` se añade
   una columna `Delta` con el tiempo entre líneas, calculado **sobre todas las
   filas del fichero** (no solo las visibles): en milisegundos si la diferencia no

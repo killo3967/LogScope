@@ -84,6 +84,41 @@ pub(crate) fn local_offset_seconds(date: NaiveDate) -> i32 {
     offset
 }
 
+/// Reconoce una fecha suelta, sin hora, en los formatos de los logs habituales.
+fn parse_date(raw: &str) -> Option<NaiveDate> {
+    const DATE_FORMATS: &[&str] = &[
+        "%Y-%m-%d",
+        "%d/%m/%Y",
+        "%m/%d/%Y",
+        "%d-%b-%Y",
+        "%d.%m.%Y",
+    ];
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DATE_FORMATS
+        .iter()
+        .find_map(|fmt| NaiveDate::parse_from_str(trimmed, fmt).ok())
+}
+
+/// Reconoce una hora suelta, sin fecha. Se combina con `parse_date` cuando el
+/// fichero delimitado separa fecha y hora en columnas contiguas.
+fn parse_time(raw: &str) -> Option<NaiveTime> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized;
+    let s = if trimmed.contains(',') {
+        normalized = trimmed.replacen(',', ".", 1);
+        normalized.as_str()
+    } else {
+        trimmed
+    };
+    NaiveTime::parse_from_str(s, "%H:%M:%S%.f").ok()
+}
+
 /// Hora de pared del log expresada «como si fuera UTC».
 ///
 /// **No es un instante real**: son los dígitos que el fichero trae escritos,
@@ -640,9 +675,48 @@ impl LogParser for PatternParser {
     }
 }
 
+/// Detecta el delimitador más probable de un fichero delimitado.
+///
+/// Los candidatos se prueban en orden `;`, tabulador, `|`, `,`. Un delimitador
+/// encaja cuando al menos el 60 % de las líneas lo contiene (≥ 2 columnas) y la
+/// cantidad de columnas más repetida cubre al menos el 80 % de esas líneas. La
+/// coma exige además ≥ 3 columnas para no confundir los milisegundos de log4net
+/// (`08:19:59,826`).
+pub fn detect_delimiter(sample: &[String]) -> Option<char> {
+    if sample.is_empty() {
+        return None;
+    }
+    for delim in [';', '\t', '|', ','] {
+        let counts: Vec<usize> = sample
+            .iter()
+            .map(|line| line.split(delim).count())
+            .filter(|&columns| columns >= 2)
+            .collect();
+        if counts.len() * 100 < sample.len() * 60 {
+            continue;
+        }
+        let mut frequencies: HashMap<usize, usize> = HashMap::new();
+        for &columns in &counts {
+            *frequencies.entry(columns).or_insert(0) += 1;
+        }
+        let Some((modal, covered)) = frequencies.into_iter().max_by_key(|&(_, covered)| covered) else {
+            continue;
+        };
+        if covered * 100 < counts.len() * 80 {
+            continue;
+        }
+        if delim == ',' && modal < 3 {
+            continue;
+        }
+        return Some(delim);
+    }
+    None
+}
+
 /// Papel de cada columna de un fichero delimitado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColumnRole {
+    Date,
     Time,
     Level,
     Thread,
@@ -682,7 +756,9 @@ impl DsvParser {
 
         let mut roles = vec![ColumnRole::Message; width];
         for column in 0..width {
-            if ratio(column, &|value| parse_timestamp(value).is_some()) >= 0.6 {
+            if ratio(column, &|value| parse_date(value).is_some()) >= 0.6 {
+                roles[column] = ColumnRole::Date;
+            } else if ratio(column, &|value| parse_timestamp(value).is_some()) >= 0.6 {
                 roles[column] = ColumnRole::Time;
             } else if ratio(column, &|value| level_of(value).is_some()) >= 0.6 {
                 roles[column] = ColumnRole::Level;
@@ -709,7 +785,7 @@ impl DsvParser {
                 ColumnRole::Logger => Some("Logger"),
                 ColumnRole::Thread => Some("Thread"),
                 ColumnRole::Message => Some("Message"),
-                ColumnRole::Time | ColumnRole::Level => None,
+                ColumnRole::Date | ColumnRole::Time | ColumnRole::Level => None,
             };
             if let Some(name) = name {
                 if !fields.iter().any(|existing| existing == name) {
@@ -739,17 +815,37 @@ impl LogParser for DsvParser {
         let mut parsed = ParsedLine::default();
         let values: Vec<&str> = line.split(self.delimiter).map(|cell| cell.trim()).collect();
         let mut mensajes: Vec<String> = Vec::new();
+        let mut pending_date: Option<NaiveDate> = None;
 
         for (index, role) in self.roles.iter().enumerate() {
             let value = values.get(index).copied().unwrap_or("");
             match role {
-                ColumnRole::Time => parsed.ts_ms = parse_timestamp(value),
+                ColumnRole::Date => {
+                    pending_date = parse_date(value);
+                }
+                ColumnRole::Time => {
+                    // Fecha y hora en columnas contiguas: se fusionan con la
+                    // fecha del fichero, nunca con la de hoy.
+                    let fused = pending_date
+                        .take()
+                        .and_then(|date| parse_time(value).map(|time| date.and_time(time)))
+                        .and_then(to_ms);
+                    parsed.ts_ms = fused.or_else(|| parse_timestamp(value));
+                }
                 ColumnRole::Level => {
+                    pending_date = None;
                     parsed.level = level_of(value).unwrap_or(Level::Unknown);
                 }
-                ColumnRole::Thread => push_field(&mut parsed, "Thread", value),
-                ColumnRole::Logger => push_field(&mut parsed, "Logger", value),
+                ColumnRole::Thread => {
+                    pending_date = None;
+                    push_field(&mut parsed, "Thread", value);
+                }
+                ColumnRole::Logger => {
+                    pending_date = None;
+                    push_field(&mut parsed, "Logger", value);
+                }
                 ColumnRole::Message => {
+                    pending_date = None;
                     if !value.is_empty() {
                         mensajes.push(value.to_string());
                     }
@@ -1487,6 +1583,127 @@ mod tests {
         assert_eq!(campo(&parsed, "Logger"), Some("root"));
         assert_eq!(campo(&parsed, "Thread"), Some("MainThread"));
         assert_eq!(campo(&parsed, "Message"), Some("mensaje 0"));
+    }
+
+    #[test]
+    fn detecta_delimitador_punto_y_coma_con_fichero_del_usuario() {
+        let sample = vec![
+            "2026-12-29;11:37:09;info;;test_logging_csv.py;arranque".to_string(),
+            "2026-12-29;11:37:10;warn;;test_logging_csv.py;parada".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&sample), Some(';'));
+    }
+
+    #[test]
+    fn detecta_delimitador_coma_si_hay_al_menos_tres_columnas() {
+        let sample = vec![
+            "2026-12-29,11:37:09,info,app,arranque".to_string(),
+            "2026-12-29,11:37:10,warn,app,parada".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&sample), Some(','));
+    }
+
+    #[test]
+    fn no_detecta_coma_de_dos_columnas() {
+        let sample = vec!["uno,dos".to_string(), "tres,cuatro".to_string()];
+        assert_eq!(detect_delimiter(&sample), None);
+    }
+
+    #[test]
+    fn no_detecta_log4net_ni_texto_libre_como_delimitado() {
+        let log4net = vec![
+            "2026-10-22 08:19:59,826 [12] WARN App - x".to_string(),
+            "2026-10-22 08:20:00,001 [12] INFO App - y".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&log4net), None, "la coma de log4net no es un delimitador");
+
+        let libre = vec![
+            "events:".to_string(),
+            "  - tipo: arranque".to_string(),
+            "defino las variables".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&libre), None, "texto libre o YAML no es delimitado");
+    }
+
+    #[test]
+    fn detecta_delimitador_tabulador_y_pipe() {
+        let tsv = vec![
+            "2026-12-29\t11:37:09\tinfo\tapp\tarranque".to_string(),
+            "2026-12-29\t11:37:10\twarn\tapp\tparada".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&tsv), Some('\t'));
+
+        let pipe = vec![
+            "2026-07-07 12:09:30 | INFO | root | MainThread | mensaje 0".to_string(),
+            "2026-07-07 12:09:31 | WARN | root | MainThread | mensaje 1".to_string(),
+        ];
+        assert_eq!(detect_delimiter(&pipe), Some('|'));
+    }
+
+    #[test]
+    fn descarta_delimitador_con_columnas_inconsistentes() {
+        let sample = vec![
+            "a;b;c".to_string(),
+            "a;b;c".to_string(),
+            "a;b;c".to_string(),
+            "a;b".to_string(),
+            "a;b".to_string(),
+        ];
+        assert_eq!(
+            detect_delimiter(&sample),
+            None,
+            "la cantidad más repetida (3) no cubre el 80 % de las líneas"
+        );
+    }
+
+    #[test]
+    fn fusiona_fecha_y_hora_con_la_fecha_del_fichero() {
+        let sample = vec![
+            "2026-12-29;11:37:09;info;;test_logging_csv.py;arranque".to_string(),
+            "2026-12-29;11:37:10;warn;;test_logging_csv.py;parada".to_string(),
+        ];
+        let parser = DsvParser::with_detection(';', &sample);
+
+        assert_eq!(parser.name(), "dsv");
+        assert!(
+            !parser.field_names().iter().any(|name| name == "Date"),
+            "la columna de fecha no se emite como campo visible"
+        );
+
+        let parsed = parser.parse(&sample[0]);
+        assert_eq!(
+            parsed.ts_ms,
+            Some(pared_ms((2026, 12, 29), 11 * 3_600_000 + 37 * 60_000 + 9_000)),
+            "debe usar la fecha del fichero, nunca la de hoy"
+        );
+        assert_eq!(parsed.level, Level::Info);
+        assert!(
+            !parsed.fields.iter().any(|(_, value)| value == "2026-12-29"),
+            "la fecha no aparece como campo"
+        );
+        assert!(
+            campo(&parsed, "Message").unwrap_or("").contains("arranque"),
+            "el mensaje debe contener arranque"
+        );
+    }
+
+    #[test]
+    fn fusiona_fecha_y_hora_sin_usar_la_fecha_de_hoy() {
+        // La fecha es la víspera de hoy: así la prueba falla si se usara la de
+        // hoy, aunque el equipo esté justo en la fecha del fichero de S2.
+        let ayer = Local::now().date_naive().pred_opt().unwrap();
+        let fecha = ayer.format("%Y-%m-%d").to_string();
+        let line = format!("{fecha};11:37:09;info;;test_logging_csv.py;arranque");
+        let sample = vec![line.clone(), line];
+        let parser = DsvParser::with_detection(';', &sample);
+        let parsed = parser.parse(&sample[0]);
+
+        let esperado = ayer
+            .and_hms_opt(11, 37, 9)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(parsed.ts_ms, Some(esperado), "debe usarse la fecha del fichero");
     }
 
     #[test]

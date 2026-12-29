@@ -230,6 +230,12 @@ fn build_parser(options: &OpenOptions, head: &[u8]) -> Result<Arc<dyn LogParser>
             }
 
             if con_instante == 0 {
+                // Sin instante al principio puede seguir siendo un fichero
+                // delimitado (CSV, TSV, pipe o `;`) con fecha y hora en
+                // columnas separadas.
+                if let Some(delim) = parser::detect_delimiter(&sample) {
+                    return Ok(DsvParser::with_detection(delim, &sample));
+                }
                 Ok(AutoParser::plain())
             } else {
                 Ok(AutoParser::new())
@@ -692,6 +698,79 @@ mod tests {
         assert_eq!(set.len(), 1);
         assert!(!set.is_merged());
         let _ = std::fs::remove_file(sin);
+    }
+
+    #[test]
+    fn abre_fichero_delimitado_con_auto_y_fusiona_fecha_y_hora() {
+        let log = escribe(
+            "dsv",
+            "2026-12-29;11:37:09;info;;test_logging_csv.py;arranque\r\n2026-12-29;11:37:10;warn;;test_logging_csv.py;parada\r\n",
+        );
+
+        let table = load_source(&log, &opciones()).expect("debe abrir el fichero delimitado");
+        assert_eq!(table.parser_name(), "dsv");
+        assert_eq!(table.len(), 2);
+
+        let row = table.row(0);
+        let esperado = chrono::NaiveDate::from_ymd_opt(2026, 12, 29)
+            .unwrap()
+            .and_hms_opt(11, 37, 9)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(row.ts_ms, Some(esperado));
+        assert_eq!(row.level, crate::model::Level::Info);
+        assert!(row
+            .fields
+            .iter()
+            .any(|field| field.name == "Message" && field.value.contains("arranque")));
+
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn auto_no_confunde_log4net_ni_texto_libre_con_dsv() {
+        let log4net = escribe("log4net", "2026-10-22 08:19:59,826 [12] WARN App - x\n");
+        let tabla = load_source(&log4net, &opciones()).unwrap();
+        assert_ne!(tabla.parser_name(), "dsv");
+
+        let libre = escribe("libre", "events:\n  - uno\ndefino las variables\n");
+        let tabla = load_source(&libre, &opciones()).unwrap();
+        assert_ne!(tabla.parser_name(), "dsv");
+
+        let _ = std::fs::remove_file(log4net);
+        let _ = std::fs::remove_file(libre);
+    }
+
+    #[test]
+    fn columnizers_y_logfmt_mantienen_prioridad_sobre_detect_delimiter() {
+        let casos = [
+            (
+                "json",
+                "{\"timestamp\":\"2026-12-29T11:37:09Z\",\"level\":\"INFO\",\"message\":\"arranque\"}\n",
+            ),
+            (
+                "clf",
+                "127.0.0.1 - - [29/Dec/2026:11:37:09 +0000] \"GET / HTTP/1.1\" 200 12 \"http://example.com/a;b\" \"Mozilla/5.0; test\"\n",
+            ),
+            (
+                "glassfish",
+                "[#|2026-12-29T11:37:09.000+0000|INFO|glassfish|_ThreadID=1;_ThreadName=main;|arranque|#]\n",
+            ),
+            (
+                "logfmt",
+                "timestamp=2026-12-29T11:37:09Z level=INFO message=\"arranque; prueba\" run=abc\n",
+            ),
+        ];
+
+        for (esperado, muestra) in casos {
+            let parser = deteccion_automatica(muestra.as_bytes());
+            assert_eq!(
+                parser.name(),
+                esperado,
+                "la muestra {esperado} no debe caer en el parser dsv"
+            );
+        }
     }
 
     /// Escribe el texto como UTF-16LE con BOM, que es como lo hace eMule.

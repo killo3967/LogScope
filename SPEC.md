@@ -80,7 +80,7 @@ Trait `LogParser` con detección automática al abrir y once implementaciones:
 
 | Parser | Uso | Extrae |
 |---|---|---|
-| `auto` (por defecto) | Detecta el formato y agrupa entradas multilínea | instante, nivel, hilo, etiqueta, logger y mensaje |
+| `auto` (por defecto) | Detecta el formato (incluidos CSV/TSV/pipe/`;`) y agrupa entradas multilínea | instante, nivel, hilo, etiqueta, logger y mensaje |
 | `basic` | Una línea por entrada, sin agrupar | instante, nivel, hilo, etiqueta, logger y mensaje |
 | `logfmt` | Pares `clave=valor` | `Logger`, `Extra` y `Message` |
 | `json` | Una línea JSON por entrada | `@timestamp`, `level`, `logger_name`, `message` |
@@ -89,7 +89,7 @@ Trait `LogParser` con detección automática al abrir y once implementaciones:
 | `log4jxml` | Eventos `<log4j:event>` de varias líneas | instante, hilo, logger y mensaje |
 | `glassfish` | `[#\|instante\|NIVEL\|…\|#]` | instante, nivel, hilo, logger y mensaje |
 | `websphere` | `[fecha hora:ms zona] hilo componente N mensaje` | instante, hilo, logger y mensaje |
-| `dsv` | CSV/TSV/pipe | columnas deducidas por contenido, no por cabecera |
+| `dsv` | CSV/TSV/pipe/`;` | columnas deducidas por contenido, no por cabecera |
 | `pattern` | Regex con grupos con nombre | `ts`, `level` y un campo por grupo |
 
 El conjunto se comprobó contra logs reales de esta máquina (log4net/NLog, CBS de
@@ -98,7 +98,8 @@ contra las muestras de formato de LogExpert.
 
 El tiempo se reconoce con una lista de formatos (RFC 3339, ISO, `dd/MM/yyyy`,
 log4j `dd-MMM-yyyy`, `HH:mm:ss`, epoch en s o ms) y se normaliza a epoch ms en
-hora local.
+hora local. En los ficheros delimitados, una columna de solo fecha seguida de
+una de solo hora se fusionan usando la fecha del fichero.
 
 #### Codificación
 
