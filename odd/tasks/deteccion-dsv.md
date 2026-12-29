@@ -55,3 +55,4 @@ detección automática y la fusión de columnas fecha + hora separadas.
   independiente: correcto, sin regresiones; pidió prueba de prioridad de
   columnizers/logfmt, añadida. Verificación: `cargo test --lib` 102 passed y
   `npm run build` en verde.
+- L3 — Commit `8fcabc9` en `feat/deteccion-dsv`.
