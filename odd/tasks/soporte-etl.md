@@ -42,3 +42,5 @@ Hoy LogScope los trata como texto y salen basura.
   (error de `ProcessTrace` envuelto en `etl_open_failed` y test de tail robusto
   ante traza circular viva); corregido. Verificación final: `cargo test --lib`
   130 passed y `npm run build` en verde.
+- L3 — Commit `fadcc4f` en `feat/soporte-evtx` (un solo commit de ~1790 líneas
+  autorizadas: FFI + parser van juntos por interdependencia).
