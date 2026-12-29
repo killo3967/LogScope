@@ -50,3 +50,5 @@ API de Windows (`wevtapi.dll`) y tail en vivo, con columnas completas.
   (fallback al canal vivo ante fichero corrupto; sin traducir `%4`→`/`) y 1 fuga
   de handles en error; corregidos. Verificación final: `cargo test --lib`
   118 passed y `npm run build` en verde.
+- L3 — Commit `1649717` en `feat/soporte-evtx` (un solo commit de ~1470 líneas
+  autorizadas: la FFI de `evtx.rs` y el parser van juntos por interdependencia).
