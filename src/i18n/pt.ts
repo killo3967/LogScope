@@ -288,4 +288,8 @@ export const PT: Record<ClaveTexto, string> = {
   "error.not_a_directory": "não é uma pasta: {path}",
   "error.export_empty": "a seleção está vazia",
   "error.export_failed": "não foi possível exportar: {message}",
+  "error.evtx_access_denied":
+    "não tens permissões para ler este registo de eventos; por exemplo, Security requer executar como administrador",
+  "error.evtx_open_failed":
+    "não foi possível abrir o registo de eventos: {message}",
 };

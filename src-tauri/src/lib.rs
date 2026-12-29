@@ -1,5 +1,7 @@
 pub mod columnizers;
 pub mod encoding;
+pub mod evtx;
+pub mod evtx_parser;
 pub mod filtro;
 pub mod fsbrowse;
 pub mod index;
@@ -296,8 +298,33 @@ fn ruta_exportacion(log: &Path) -> PathBuf {
     }
 }
 
+/// Carga un `.evtx` por la API de eventos de Windows: nunca con `File::open`,
+/// que sobre los logs vivos de `winevt\Logs` devuelve acceso denegado (error 5).
+fn load_evtx_source(path: &Path, options: &OpenOptions) -> Result<EntryTable, String> {
+    let lineas = crate::evtx::read_events(&path.to_string_lossy())?;
+    let mut table = EntryTable::with_encoding(
+        crate::evtx_parser::EvtxParser::new(),
+        crate::encoding::Encoding::Utf8,
+    );
+    table.set_zona(options.zona_horaria);
+    if !lineas.is_empty() {
+        let mut texto = lineas.join("\n");
+        texto.push('\n');
+        table.ingest_bytes(texto.as_bytes());
+    }
+    Ok(table)
+}
+
 /// Carga un fichero por bloques: la cabecera primero, para deducir el parser.
 fn load_source(path: &PathBuf, options: &OpenOptions) -> Result<EntryTable, String> {
+    let es_evtx = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("evtx"));
+    if es_evtx {
+        return load_evtx_source(path, options);
+    }
+
     let mut file = std::fs::File::open(path)
         .map_err(|e| error_json("open_failed", &[("message", &e.to_string())]))?;
 
@@ -871,6 +898,42 @@ mod tests {
         assert_eq!(set.encoding_name(), "cp850");
 
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Lee un `.evtx` real del sistema: lee miles de eventos y tarda varios
+    /// segundos, así que queda fuera de la suite normal.
+    #[test]
+    #[ignore]
+    fn abre_un_evtx_real_del_sistema() {
+        let ruta = PathBuf::from(r"C:\Windows\System32\winevt\Logs\System.evtx");
+        let set = load_sources(&[ruta], &opciones())
+            .expect("System.evtx debe abrirse vía la API de eventos");
+
+        let tabla = &set.sources[0].table;
+        assert_eq!(tabla.parser_name(), "evtx");
+        assert!(tabla.len() > 0, "System.evtx no debería estar vacío");
+
+        let first = set.row(0);
+        assert!(first.ts_ms.is_some(), "la primera fila debe tener instante");
+        assert_ne!(
+            first.level,
+            crate::model::Level::Unknown,
+            "la primera fila debe tener nivel conocido"
+        );
+        let ejemplo = (0..tabla.len()).find_map(|i| {
+            set.row(i)
+                .fields
+                .iter()
+                .find(|field| field.name == "Message" && !field.value.is_empty())
+                .map(|field| field.value.clone())
+        });
+        println!(
+            "parser={} eventos={} ejemplo={:?}",
+            tabla.parser_name(),
+            tabla.len(),
+            ejemplo
+        );
+        assert!(ejemplo.is_some(), "alguna fila debe traer Message no vacío");
     }
 
     #[test]

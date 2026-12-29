@@ -18,6 +18,16 @@ Mientras la versión mayor sea `0`, la parte menor puede romper compatibilidad:
 
 ### Añadido
 
+- **Ficheros de eventos de Windows (`.evtx`)**: LogScope abre los registros de
+  `C:\Windows\System32\winevt\Logs\` por la API de eventos de Windows
+  (`wevtapi.dll`) en lugar de con `File::open`, que sobre esos ficheros vivos
+  devuelve acceso denegado (error 5). El parser nuevo `evtx` extrae instante,
+  nivel y las columnas `Id`, `Provider`, `Channel`, `Task`, `Opcode`, `Keywords`,
+  `Computer`, `User`, `Process`, `Thread` y `Message`, con el nivel numérico
+  traducido a los de LogScope (1 → Fatal, 2 → Error, 3 → Warn, 4 → Info,
+  5 → Trace). El tail en vivo funciona también por suscripción a la API, y
+  abrir `Security.evtx` sin permisos de administrador da un error legible del
+  catálogo en vez de un `io` genérico.
 - **Detección automática de ficheros delimitados**: al abrir con el parser
   `auto`, si las líneas no empiezan por un instante se reconoce un fichero CSV,
   TSV, pipe o separado por `;` y se abre con el parser `dsv` en vez de como

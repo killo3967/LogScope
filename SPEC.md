@@ -44,7 +44,7 @@ UI (React)                    Núcleo (Rust)
 LogGrid  ──read_page──────▶  EntryTable   (arena + índices)
 Toolbar  ──open_files─────▶  Parser       (auto | basic | logfmt | json | clf |
                                              squarebracket | log4jxml | glassfish |
-                                             websphere | dsv | pattern)
+                                             websphere | dsv | pattern | evtx)
 Status   ◀─log://appended──  Tailer       (polling + rotación)
                               encoding     (BOM → ceros → frecuencias)
 ```
@@ -76,7 +76,7 @@ reordenar nada.
 
 ### Parseo
 
-Trait `LogParser` con detección automática al abrir y once implementaciones:
+Trait `LogParser` con detección automática al abrir y doce implementaciones:
 
 | Parser | Uso | Extrae |
 |---|---|---|
@@ -91,6 +91,19 @@ Trait `LogParser` con detección automática al abrir y once implementaciones:
 | `websphere` | `[fecha hora:ms zona] hilo componente N mensaje` | instante, hilo, logger y mensaje |
 | `dsv` | CSV/TSV/pipe/`;` | columnas deducidas por contenido, no por cabecera |
 | `pattern` | Regex con grupos con nombre | `ts`, `level` y un campo por grupo |
+| `evtx` | Eventos de Windows (`.evtx`) leídos por `wevtapi` | instante, nivel y `Id`, `Provider`, `Channel`, `Task`, `Opcode`, `Keywords`, `Computer`, `User`, `Process`, `Thread`, `Message` |
+
+Los ficheros `.evtx` no se leen como texto: se abren por la API de eventos de
+Windows (`wevtapi.dll`: `EvtQuery`, `EvtNext`, `EvtRender` y
+`EvtFormatMessage`), porque los ficheros vivos de
+`C:\Windows\System32\winevt\Logs\` que abre `File::open` devuelven acceso
+denegado (error 5). Cada evento se renderiza a una línea XML con su `<Message>`
+ya formateado, y el nivel numérico de Windows se traduce a los de LogScope
+(`1` → Fatal, `2` → Error, `3` → Warn, `4` → Info, `5` → Trace, `0` → Info).
+Abrir `Security.evtx` sin permisos de administrador devuelve un error legible del
+catálogo, no un `io` genérico. El tail en vivo de estos ficheros no sondea el
+fichero: usa `EvtSubscribe` sobre el canal y emite `log://appended` como el tail
+de texto.
 
 El conjunto se comprobó contra logs reales de esta máquina (log4net/NLog, CBS de
 Windows, LM Studio, opencode, vcpkg, calibre-mcp y trazas multilínea de Python) y

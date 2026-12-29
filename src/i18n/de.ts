@@ -284,4 +284,8 @@ export const DE: Record<ClaveTexto, string> = {
   "error.not_a_directory": "kein Verzeichnis: {path}",
   "error.export_empty": "die Auswahl ist leer",
   "error.export_failed": "Exportieren fehlgeschlagen: {message}",
+  "error.evtx_access_denied":
+    "du hast keine Berechtigung, dieses Ereignisprotokoll zu lesen; z. B. erfordert Security den Start als Administrator",
+  "error.evtx_open_failed":
+    "Ereignisprotokoll konnte nicht geöffnet werden: {message}",
 };

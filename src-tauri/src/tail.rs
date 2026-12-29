@@ -1,17 +1,48 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
+use crate::evtx;
 use crate::index::EntryTable;
 use crate::Session;
 
 const POLL: Duration = Duration::from_millis(250);
 const CHUNK: usize = 64 * 1024;
+
+/// ¿La ruta es un registro de eventos de Windows (`.evtx`)? La extensión se
+/// compara sin distinguir mayúsculas.
+pub fn es_evtx(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("evtx"))
+        .unwrap_or(false)
+}
+
+/// Drena las líneas ya entregadas por una suscripción `.evtx` y las ingiere en
+/// la tabla de su fuente. Cada evento llega como una línea XML sin salto, así
+/// que se añade `\n` (es lo que espera `ingest_bytes` para cerrar la entrada).
+/// Devuelve los bytes añadidos.
+pub fn drenar_evtx(rx: &mpsc::Receiver<String>, table: &mut EntryTable) -> u64 {
+    let mut appended = 0u64;
+    loop {
+        match rx.try_recv() {
+            Ok(linea) => {
+                let mut bytes = linea.into_bytes();
+                bytes.push(b'\n');
+                appended += bytes.len() as u64;
+                table.ingest_bytes(&bytes);
+            }
+            Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
+        }
+    }
+    appended
+}
 
 /// Lee desde `pos` hasta el final del fichero, ingiriendo lo nuevo.
 /// Devuelve los bytes añadidos y actualiza `pos`.
@@ -102,6 +133,10 @@ impl Seguimiento {
 /// tamaño de cada fichero, detección de truncado y de rotación por fuente e
 /// ingesta incremental.
 ///
+/// Las fuentes `.evtx` no se leen por bytes: se abre una suscripción en vivo
+/// (`EvtSubscribe`, push) a su canal y se drena el `mpsc` en cada vuelta. No
+/// tienen rotación ni truncado: el canal lo gestiona el sistema.
+///
 /// Con **una sola fuente** se comporta como siempre: `sync_single_source`, que
 /// empuja índices al final porque el orden de lectura ya es el de instante.
 /// Con **varias**, cada vuelta lee lo nuevo de todas y llama una sola vez a
@@ -114,8 +149,32 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
             Err(poisoned) => poisoned.into_inner().is_merged(),
         };
 
-        let mut seguimientos: Vec<Seguimiento> = Vec::with_capacity(session.paths.len());
+        // Cada entrada guarda el índice de la fuente dentro de `LogSet`,
+        // porque la tabla que se alimenta es la de esa posición.
+        let mut seguimientos: Vec<(usize, Seguimiento)> = Vec::with_capacity(session.paths.len());
+        let mut suscripciones: Vec<(usize, evtx::LiveSubscription, mpsc::Receiver<String>)> =
+            Vec::new();
+
         for (index, path) in session.paths.iter().enumerate() {
+            if es_evtx(path) {
+                // El `LiveSubscription` se guarda para mantener viva la
+                // suscripción mientras dure el tail.
+                let Some(canal) = evtx::channel_name(path) else {
+                    session.tail_running.store(false, Ordering::SeqCst);
+                    return;
+                };
+                let (tx, rx) = mpsc::channel();
+                match evtx::LiveSubscription::subscribe(&canal, tx) {
+                    Ok(suscripcion) => suscripciones.push((index, suscripcion, rx)),
+                    Err(_) => {
+                        // Sin suscripción no se puede seguir esa fuente.
+                        session.tail_running.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                }
+                continue;
+            }
+
             let consumido = {
                 let set = match session.set.lock() {
                     Ok(set) => set,
@@ -127,7 +186,7 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
                     .unwrap_or(0)
             };
             match Seguimiento::nuevo(path.clone(), consumido) {
-                Ok(seguimiento) => seguimientos.push(seguimiento),
+                Ok(seguimiento) => seguimientos.push((index, seguimiento)),
                 Err(_) => {
                     // Sin poder abrir una fuente no se puede seguir la vista.
                     session.tail_running.store(false, Ordering::SeqCst);
@@ -136,7 +195,7 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
             }
         }
 
-        if seguimientos.is_empty() {
+        if seguimientos.is_empty() && suscripciones.is_empty() {
             session.tail_running.store(false, Ordering::SeqCst);
             return;
         }
@@ -146,7 +205,8 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
         while !session.tail_stop.load(Ordering::SeqCst) {
             let mut appended = 0u64;
 
-            for (index, seguimiento) in seguimientos.iter_mut().enumerate() {
+            for (index, seguimiento) in seguimientos.iter_mut() {
+                let index = *index;
                 if seguimiento.renovar() {
                     if let Ok(mut set) = session.set.lock() {
                         if merged {
@@ -173,6 +233,18 @@ pub fn spawn(app: AppHandle, session: Arc<Session>) {
                     }
                 };
                 appended += leidos;
+            }
+
+            if !suscripciones.is_empty() {
+                let mut set = match session.set.lock() {
+                    Ok(set) => set,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                for (index, _suscripcion, rx) in suscripciones.iter() {
+                    if let Some(source) = set.sources.get_mut(*index) {
+                        appended += drenar_evtx(rx, &mut source.table);
+                    }
+                }
             }
 
             if appended > 0 {
@@ -309,5 +381,117 @@ mod tests {
         assert!(is_truncated(499, 500));
         assert!(!is_truncated(500, 500));
         assert!(!is_truncated(900, 500));
+    }
+
+    #[test]
+    fn es_evtx_reconoce_la_extension_sin_distinguir_mayusculas() {
+        use std::path::Path;
+
+        assert!(es_evtx(Path::new(r"C:\Windows\System32\winevt\Logs\System.evtx")));
+        assert!(es_evtx(Path::new("Application.EVTX")));
+        assert!(es_evtx(Path::new("copia.Evtx")));
+        assert!(!es_evtx(Path::new("app.log")));
+        assert!(!es_evtx(Path::new("evtx")));
+        assert!(!es_evtx(Path::new("evtx.log")));
+    }
+
+    #[test]
+    fn drena_los_eventos_evtx_y_los_ingiere() {
+        use crate::evtx_parser::EvtxParser;
+
+        let evento_a = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>1</EventID><Level>2</Level><TimeCreated SystemTime='2026-01-02T03:04:05.000Z'/></System><Message>primero</Message></Event>";
+        let evento_b = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>2</EventID><Level>4</Level><TimeCreated SystemTime='2026-01-02T03:04:06.000Z'/></System><Message>segundo</Message></Event>";
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(evento_a.to_string()).unwrap();
+        tx.send(evento_b.to_string()).unwrap();
+
+        let mut table = EntryTable::new(EvtxParser::new());
+        let esperado = (evento_a.len() + 1 + evento_b.len() + 1) as u64;
+        assert_eq!(drenar_evtx(&rx, &mut table), esperado);
+        assert_eq!(table.len(), 2);
+
+        let primero = table.row(0);
+        assert_eq!(primero.level, crate::model::Level::Error);
+        assert_eq!(primero.line_no, 1);
+        let segundo = table.row(1);
+        assert_eq!(segundo.level, crate::model::Level::Info);
+        assert_eq!(segundo.line_no, 2);
+        let mensaje = |row: &crate::model::Row| {
+            row.fields
+                .iter()
+                .find(|campo| campo.name == "Message")
+                .map(|campo| campo.value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(mensaje(&primero), "primero");
+        assert_eq!(mensaje(&segundo), "segundo");
+
+        // Otra vuelta sin nada nuevo: ni bytes ni entradas de más.
+        assert_eq!(drenar_evtx(&rx, &mut table), 0);
+        assert_eq!(table.len(), 2);
+    }
+
+    /// Prueba real de la suscripción (S5): suscribe al canal `Application`,
+    /// escribe UN evento identificable y comprueba que llega por el `Receiver`.
+    ///
+    /// Ojo: deja una entrada de rastro «LogScope evtx tail test» en el log
+    /// Application del sistema. Por eso está `#[ignore]` y no se ejecuta en
+    /// bucle:
+    ///
+    /// ```text
+    /// cargo test --lib tail_evtx_recibe_evento_nuevo -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn tail_evtx_recibe_evento_nuevo() {
+        use std::time::Instant;
+
+        const MENSAJE: &str = "LogScope evtx tail test";
+
+        let (tx, rx) = mpsc::channel();
+        let _suscripcion = match evtx::LiveSubscription::subscribe("Application", tx) {
+            Ok(suscripcion) => suscripcion,
+            Err(error) => panic!("no se pudo suscribir al canal Application: {error}"),
+        };
+
+        let guion = format!(
+            "Write-EventLog -LogName Application -Source Application -EventId 1 \
+             -EntryType Information -Message '{MENSAJE}'"
+        );
+        let salida = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &guion])
+            .output()
+            .expect("no se pudo lanzar powershell");
+        assert!(
+            salida.status.success(),
+            "Write-EventLog falló: {}{}",
+            String::from_utf8_lossy(&salida.stdout),
+            String::from_utf8_lossy(&salida.stderr)
+        );
+
+        let limite = Instant::now() + Duration::from_secs(15);
+        let mut recibidas: Vec<String> = Vec::new();
+        let mut encontrado = false;
+        while Instant::now() < limite && !encontrado {
+            while let Ok(linea) = rx.try_recv() {
+                if linea.contains(MENSAJE) {
+                    encontrado = true;
+                }
+                recibidas.push(linea);
+            }
+            if !encontrado {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+
+        println!("eventos recibidos por la suscripción: {}", recibidas.len());
+        for linea in &recibidas {
+            println!("{linea}");
+        }
+        assert!(
+            encontrado,
+            "no llegó ningún evento con «{MENSAJE}» por el canal Application"
+        );
     }
 }

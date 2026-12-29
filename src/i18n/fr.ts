@@ -287,4 +287,8 @@ export const FR: Record<ClaveTexto, string> = {
   "error.not_a_directory": "ce n'est pas un dossier : {path}",
   "error.export_empty": "la sélection est vide",
   "error.export_failed": "impossible d'exporter : {message}",
+  "error.evtx_access_denied":
+    "vous n'avez pas les droits pour lire ce journal d'événements ; par exemple, Security nécessite de s'exécuter en tant qu'administrateur",
+  "error.evtx_open_failed":
+    "impossible d'ouvrir le journal d'événements : {message}",
 };

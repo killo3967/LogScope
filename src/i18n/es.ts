@@ -284,6 +284,9 @@ export const ES = {
   "error.not_a_directory": "no es un directorio: {path}",
   "error.export_empty": "la selección está vacía",
   "error.export_failed": "no se pudo exportar: {message}",
+  "error.evtx_access_denied":
+    "no tienes permisos para leer este registro de eventos; por ejemplo, Security requiere ejecutar como administrador",
+  "error.evtx_open_failed": "no se pudo abrir el registro de eventos: {message}",
 } as const;
 
 export type ClaveTexto = keyof typeof ES;

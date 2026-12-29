@@ -60,6 +60,10 @@ formats, verified:
 | Delimited (pipe, CSV, ;) | `ts \| INFO \| logger \| thread \| msg` | `dsv` |
 | No instants (text, YAML) | `---` / `events:` | `auto` (one line per entry) |
 | UTF-16LE with BOM (eMule, .NET) | `24/10/2026 10:55:36: Stopping Kademlia` | `auto` |
+| Windows Event Log | `System.evtx (binary, read via the Windows Event Log API)` | `evtx` |
+
+`.evtx` files are not read as text: they are opened through the Windows Event Log
+API. Live tail works on them too, and `Security.evtx` needs administrator rights.
 
 If detection misses, the parser can be forced from the bar:
 
@@ -76,6 +80,7 @@ If detection misses, the parser can be forced from the bar:
 | `websphere` | `[date time:ms zone] thread component N message` | `WebsphereColumnizer` |
 | `dsv` | Works out which column holds the time, level, logger, thread and message from its content | `CsvColumnizer` |
 | `pattern` | Regex with named groups; `ts` and `level` are reserved | `RegexColumnizer` |
+| `evtx` | Windows Event Log (`.evtx`), read via the Windows Event Log API | — |
 
 And if what fails is the split into columns, the **Columns…** button lets you
 reassign each record line to its column (`time`, `level`, `thread`, `tag`,
@@ -167,6 +172,9 @@ lines arrive, and at equal instant the new ones go after the ones already there.
 **all** the files at once. With **Autoscroll** ticked, the view moves down on its
 own with every new line; if you scroll up, autoscroll unticks itself so it does
 not fight with you, and a scroll from the tail itself does not switch it off.
+
+On `.evtx` files the tail subscribes to the Windows Event Log API instead of
+reading the file.
 
 ## Settings
 

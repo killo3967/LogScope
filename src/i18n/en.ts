@@ -283,4 +283,7 @@ export const EN: Record<ClaveTexto, string> = {
   "error.not_a_directory": "not a directory: {path}",
   "error.export_empty": "the selection is empty",
   "error.export_failed": "could not export: {message}",
+  "error.evtx_access_denied":
+    "you do not have permission to read this event log; for example, Security requires running as administrator",
+  "error.evtx_open_failed": "could not open the event log: {message}",
 };
